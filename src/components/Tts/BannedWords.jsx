@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { Card, Switch, buttonClassName, inputClassName } from "./Card";
 
 /**
  * Componente para gestionar palabras baneadas
@@ -17,135 +18,104 @@ export const BannedWords = ({
   bannedWords,
   onBannedWordsChange,
   replacementWord,
-  onReplacementWordChange
+  onReplacementWordChange,
 }) => {
   const [inputWord, setInputWord] = useState("");
 
-  const handleAddWord = () => {
-    const word = inputWord.trim().toLowerCase();
-    if (word && !bannedWords.includes(word)) {
-      onBannedWordsChange([...bannedWords, word]);
-      setInputWord("");
+  // Permite pegar varias palabras separadas por comas.
+  const handleAddWord = (event) => {
+    event.preventDefault();
+    const newWords = inputWord
+      .split(",")
+      .map((word) => word.trim().toLowerCase())
+      .filter((word) => word && !bannedWords.includes(word));
+
+    if (newWords.length > 0) {
+      onBannedWordsChange([...bannedWords, ...new Set(newWords)]);
     }
+    setInputWord("");
   };
 
   const handleRemoveWord = (wordToRemove) => {
-    onBannedWordsChange(bannedWords.filter(word => word !== wordToRemove));
-  };
-
-  const handleKeyPress = (e) => {
-    if (e.key === 'Enter') {
-      handleAddWord();
-    }
+    onBannedWordsChange(bannedWords.filter((word) => word !== wordToRemove));
   };
 
   return (
-    <div className="space-y-4 mt-4">
-      <div className="border-t border-gray-200 dark:border-gray-600 pt-4">
-        <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-3">
-          Palabras Baneadas
-        </h3>
-        
-        {/* Checkbox para habilitar/deshabilitar el filtro */}
-        <label className="flex items-center space-x-3 cursor-pointer mb-4">
-          <input
-            type="checkbox"
-            checked={filterEnabled}
-            onChange={(e) => onFilterToggle(e.target.checked)}
-            className="w-5 h-5 text-blue-600 bg-gray-100 border-gray-300 rounded 
-                      focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 
-                      focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
-          />
-          <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-            Filtrar palabras baneadas
-          </span>
-        </label>
-
-        {/* Input para palabra de reemplazo */}
-        <div className="mb-4">
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Palabra de reemplazo:
+    <Card
+      title="Filtro de palabras"
+      description="Reemplaza palabras antes de leerlas en voz alta."
+      icon={
+        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <path d="m4.9 4.9 14.2 14.2" />
+        </svg>
+      }
+      action={<Switch checked={filterEnabled} onChange={onFilterToggle} label="Activar filtro de palabras" />}
+    >
+      <fieldset disabled={!filterEnabled} className="space-y-4 transition disabled:opacity-60">
+        <div>
+          <label htmlFor="replacement-word" className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+            Reemplazar por
           </label>
           <input
+            id="replacement-word"
             type="text"
             value={replacementWord}
-            onChange={(e) => onReplacementWordChange(e.target.value)}
-            placeholder="*****"
-            disabled={!filterEnabled}
-            className="w-full p-2 rounded-lg border-2 bg-gray-50 dark:bg-gray-700 
-                    border-gray-300 dark:border-gray-600 placeholder-gray-400 
-                    dark:placeholder-gray-500 focus:border-blue-500 
-                    dark:focus:border-blue-400 focus:outline-none
-                    text-gray-900 dark:text-white disabled:opacity-50 
-                    disabled:cursor-not-allowed"
+            onChange={(event) => onReplacementWordChange(event.target.value)}
+            placeholder="(silencio)"
+            className={inputClassName}
           />
         </div>
 
-        {/* Input para agregar palabras baneadas */}
-        <div className="mb-4">
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Agregar palabra baneada:
+        <form onSubmit={handleAddWord}>
+          <label htmlFor="banned-word" className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+            Agregar palabras <span className="font-normal text-slate-400">(separa varias con comas)</span>
           </label>
-          <div className="flex space-x-2">
+          <div className="flex gap-2">
             <input
+              id="banned-word"
               type="text"
               value={inputWord}
-              onChange={(e) => setInputWord(e.target.value)}
-              onKeyPress={handleKeyPress}
-              placeholder="Escribe una palabra..."
-              disabled={!filterEnabled}
-              className="flex-1 p-2 rounded-lg border-2 bg-gray-50 dark:bg-gray-700 
-                      border-gray-300 dark:border-gray-600 placeholder-gray-400 
-                      dark:placeholder-gray-500 focus:border-blue-500 
-                      dark:focus:border-blue-400 focus:outline-none
-                      text-gray-900 dark:text-white disabled:opacity-50 
-                      disabled:cursor-not-allowed"
+              onChange={(event) => setInputWord(event.target.value)}
+              placeholder="Escribe una palabra…"
+              className={inputClassName}
             />
-            <button
-              onClick={handleAddWord}
-              disabled={!filterEnabled || !inputWord.trim()}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg 
-                      hover:bg-blue-700 focus:outline-none focus:ring-2 
-                      focus:ring-blue-500 disabled:opacity-50 
-                      disabled:cursor-not-allowed transition-colors"
-            >
+            <button type="submit" disabled={!inputWord.trim()} className={buttonClassName.primary}>
               Agregar
             </button>
           </div>
-        </div>
+        </form>
 
-        {/* Lista de palabras baneadas */}
-        {bannedWords.length > 0 && (
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Palabras baneadas ({bannedWords.length}):
-            </label>
-            <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto p-2 
-                          bg-gray-50 dark:bg-gray-700 rounded-lg border 
-                          border-gray-200 dark:border-gray-600">
-              {bannedWords.map((word, index) => (
+        <div>
+          <p className="mb-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+            Palabras baneadas ({bannedWords.length})
+          </p>
+          {bannedWords.length > 0 ? (
+            <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+              {bannedWords.map((word) => (
                 <span
-                  key={index}
-                  className="inline-flex items-center px-3 py-1 rounded-full 
-                          text-sm font-medium bg-red-100 text-red-800 
-                          dark:bg-red-900 dark:text-red-200"
+                  key={word}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 py-1 pl-3 pr-1 text-xs font-medium text-rose-700 dark:text-rose-300"
                 >
                   {word}
                   <button
+                    type="button"
                     onClick={() => handleRemoveWord(word)}
-                    disabled={!filterEnabled}
-                    className="ml-2 text-red-600 hover:text-red-800 
-                            dark:text-red-300 dark:hover:text-red-100 
-                            disabled:opacity-50 disabled:cursor-not-allowed"
+                    aria-label={`Quitar ${word}`}
+                    className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-rose-500/20"
                   >
-                    ×
+                    <svg className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                      <path d="M6.3 5 5 6.3 8.7 10 5 13.7 6.3 15l3.7-3.7 3.7 3.7 1.3-1.3-3.7-3.7L15 6.3 13.7 5 10 8.7z" />
+                    </svg>
                   </button>
                 </span>
               ))}
             </div>
-          </div>
-        )}
-      </div>
-    </div>
+          ) : (
+            <p className="text-xs text-slate-400 dark:text-slate-500">No hay palabras en la lista.</p>
+          )}
+        </div>
+      </fieldset>
+    </Card>
   );
 };

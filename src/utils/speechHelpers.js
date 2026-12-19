@@ -1,80 +1,49 @@
 /**
- * Reproduce texto usando la API de Speech Synthesis
- * @param {string} text - Texto a reproducir
- * @param {SpeechSynthesisVoice} voice - Voz seleccionada
+ * Motor de reproducción de TTS.
+ *
+ * Los mensajes se ponen en una cola y se leen de uno en uno, tanto con el backend
+ * de escritorio (Edge TTS) como con la Speech Synthesis del navegador, para que un
+ * mensaje nuevo no corte al que se está leyendo.
  */
+
+const MAX_QUEUE_LENGTH = 50;
+
+const queue = [];
+const listeners = new Set();
+let isProcessing = false;
 let currentAudio = null;
 let currentObjectUrl = null;
-let desktopBackendSpeechEnabled = true;
+let finishCurrent = null;
 
-const resolveBrowserVoice = (voice) => {
-  if (typeof window === 'undefined' || !voice) {
-    return null;
-  }
+const isBrowser = () => typeof window !== 'undefined';
+const hasSpeechSynthesis = () => isBrowser() && 'speechSynthesis' in window;
 
-  const availableVoices = window.speechSynthesis.getVoices();
-  const candidateKey = voice.voiceURI || voice.shortName || voice.id || voice.name || '';
+const getDesktopTtsApiBaseUrl = () => (isBrowser() ? window.ttsTwitchDesktop?.ttsApiBaseUrl || null : null);
 
-  return availableVoices.find((availableVoice) => {
-    const availableKey = availableVoice.voiceURI || availableVoice.name || '';
+export const isDesktopBackendAvailable = () => Boolean(getDesktopTtsApiBaseUrl());
 
-    return (
-      availableKey === candidateKey ||
-      (voice.name && availableVoice.name === voice.name && (!voice.lang || availableVoice.lang === voice.lang))
-    );
-  }) || null;
+const emitState = () => {
+  const state = { speaking: isProcessing, queued: queue.length };
+  listeners.forEach((listener) => listener(state));
 };
 
-const getBrowserVoices = () => {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-
-  return window.speechSynthesis.getVoices();
+/**
+ * Se suscribe a los cambios de estado de la cola.
+ * @param {(state: {speaking: boolean, queued: number}) => void} listener
+ * @returns {() => void} función para cancelar la suscripción
+ */
+export const subscribeSpeechState = (listener) => {
+  listeners.add(listener);
+  listener({ speaking: isProcessing, queued: queue.length });
+  return () => listeners.delete(listener);
 };
 
-const waitForBrowserVoices = (timeoutMs = 1500) => {
-  if (typeof window === 'undefined') {
-    return Promise.resolve([]);
-  }
-
-  const existingVoices = getBrowserVoices();
-
-  if (existingVoices.length > 0) {
-    return Promise.resolve(existingVoices);
-  }
-
-  return new Promise((resolve) => {
-    const previousHandler = window.speechSynthesis.onvoiceschanged;
-
-    const timer = setTimeout(() => {
-      window.speechSynthesis.onvoiceschanged = previousHandler;
-      resolve(getBrowserVoices());
-    }, timeoutMs);
-
-    window.speechSynthesis.onvoiceschanged = () => {
-      clearTimeout(timer);
-      window.speechSynthesis.onvoiceschanged = previousHandler;
-      resolve(getBrowserVoices());
-      if (typeof previousHandler === 'function') {
-        previousHandler();
-      }
-    };
-  });
-};
-
-const getDesktopTtsApiBaseUrl = () => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-
-  return window.ttsTwitchDesktop?.ttsApiBaseUrl || null;
-};
-
-const stopDesktopAudio = () => {
+const releaseDesktopAudio = () => {
   if (currentAudio) {
+    currentAudio.onended = null;
+    currentAudio.onerror = null;
     currentAudio.pause();
-    currentAudio.src = "";
+    currentAudio.removeAttribute('src');
     currentAudio = null;
   }
 
@@ -84,179 +53,209 @@ const stopDesktopAudio = () => {
   }
 };
 
-const speakWithBrowser = (text, voice) => {
-  if (typeof window === 'undefined') return;
+const resolveBrowserVoice = (voice) => {
+  if (!hasSpeechSynthesis()) return null;
 
-  return waitForBrowserVoices().then((availableVoices) => {
-    let voiceToUse = resolveBrowserVoice(voice);
+  const availableVoices = window.speechSynthesis.getVoices();
 
-    if (!voiceToUse) {
-      const savedVoiceName = localStorage.getItem('selectedVoiceName');
-      const savedVoiceLang = localStorage.getItem('selectedVoiceLang');
+  if (voice) {
+    const candidateKey = voice.voiceURI || voice.shortName || voice.name || '';
+    const match = availableVoices.find((availableVoice) => (
+      availableVoice.voiceURI === candidateKey ||
+      (availableVoice.name === voice.name && (!voice.lang || availableVoice.lang === voice.lang))
+    ));
 
-      if (savedVoiceName && savedVoiceLang) {
-        voiceToUse = availableVoices.find((availableVoice) => (
-          availableVoice.name === savedVoiceName && availableVoice.lang === savedVoiceLang
-        ));
-      }
+    if (match) return match;
+  }
 
-      if (!voiceToUse) {
-        voiceToUse = availableVoices[0] || null;
-      }
-    }
-
-    const utterance = new SpeechSynthesisUtterance(text);
-
-    if (voiceToUse) {
-      utterance.voice = voiceToUse;
-    }
-
-    utterance.rate = 0.9;
-    utterance.pitch = 1.0;
-    utterance.volume = 1.0;
-
-    utterance.onstart = () => {
-      console.log('TTS iniciado con voz:', voiceToUse?.name);
-    };
-
-    utterance.onend = () => {
-      console.log('TTS completado');
-    };
-
-    utterance.onerror = (event) => {
-      console.error('Error en TTS:', event.error);
-
-      if (event.error === 'not-allowed' || event.error === 'network') {
-        const fallbackUtterance = new SpeechSynthesisUtterance(text);
-        fallbackUtterance.rate = 0.9;
-        fallbackUtterance.pitch = 1.0;
-        fallbackUtterance.volume = 1.0;
-        window.speechSynthesis.speak(fallbackUtterance);
-      }
-    };
-
-    window.speechSynthesis.speak(utterance);
-  });
+  // Si la voz elegida es de Edge (escritorio) y el backend falla, se usa una voz del mismo idioma.
+  const language = (voice?.lang || 'es').slice(0, 2).toLowerCase();
+  return availableVoices.find((availableVoice) => availableVoice.lang.toLowerCase().startsWith(language))
+    || availableVoices[0]
+    || null;
 };
+
+const speakWithBrowser = (text, voice) => new Promise((resolve) => {
+  if (!hasSpeechSynthesis()) {
+    resolve();
+    return;
+  }
+
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voiceToUse = resolveBrowserVoice(voice);
+
+  if (voiceToUse) {
+    utterance.voice = voiceToUse;
+    utterance.lang = voiceToUse.lang;
+  }
+
+  utterance.rate = 0.95;
+  utterance.pitch = 1;
+  utterance.volume = 1;
+
+  const done = () => {
+    finishCurrent = null;
+    resolve();
+  };
+
+  utterance.onend = done;
+  utterance.onerror = (event) => {
+    if (event.error !== 'interrupted' && event.error !== 'canceled') {
+      console.error('Error en TTS del navegador:', event.error);
+    }
+    done();
+  };
+
+  finishCurrent = () => {
+    window.speechSynthesis.cancel();
+    done();
+  };
+
+  window.speechSynthesis.speak(utterance);
+});
 
 const speakWithDesktopBackend = async (text, voice) => {
   const backendBaseUrl = getDesktopTtsApiBaseUrl();
 
-  if (!backendBaseUrl || !desktopBackendSpeechEnabled) {
-    return false;
-  }
-
-  stopDesktopAudio();
-
   const response = await fetch(`${backendBaseUrl}/speak`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
-      voice: voice?.shortName || voice?.id || voice?.name || undefined,
-      rate: '+0%',
-      pitch: '+0Hz',
-      volume: '+0%',
+      voice: voice?.provider === 'edge' ? voice.shortName : undefined,
     }),
   });
 
   if (!response.ok) {
-    desktopBackendSpeechEnabled = false;
-    return false;
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `El backend TTS respondió ${response.status}`);
   }
 
   const audioBlob = await response.blob();
-  currentObjectUrl = URL.createObjectURL(audioBlob);
-  currentAudio = new Audio(currentObjectUrl);
 
-  currentAudio.onended = () => {
-    stopDesktopAudio();
-  };
+  await new Promise((resolve, reject) => {
+    releaseDesktopAudio();
+    currentObjectUrl = URL.createObjectURL(audioBlob);
+    currentAudio = new Audio(currentObjectUrl);
 
-  currentAudio.onerror = () => {
-    stopDesktopAudio();
-  };
+    const done = () => {
+      finishCurrent = null;
+      releaseDesktopAudio();
+      resolve();
+    };
 
-  await currentAudio.play();
-  return true;
+    currentAudio.onended = done;
+    currentAudio.onerror = () => {
+      finishCurrent = null;
+      releaseDesktopAudio();
+      reject(new Error('No se pudo reproducir el audio generado'));
+    };
+    finishCurrent = done;
+
+    currentAudio.play().catch((error) => {
+      finishCurrent = null;
+      releaseDesktopAudio();
+      reject(error);
+    });
+  });
 };
 
-export const speakText = async (text, voice) => {
-  if (typeof window === 'undefined') return;
-
-  try {
-    const didUseDesktopBackend = await speakWithDesktopBackend(text, voice);
-
-    if (didUseDesktopBackend) {
+const speakOne = async ({ text, voice }) => {
+  // Las voces de Edge solo existen en el backend de escritorio; las demás son del navegador.
+  if (isDesktopBackendAvailable() && voice?.provider === 'edge') {
+    try {
+      await speakWithDesktopBackend(text, voice);
       return;
+    } catch (error) {
+      // Un fallo puntual (red, servicio caído) no desactiva el backend: solo este mensaje
+      // se lee con la voz del navegador.
+      console.error('Error en TTS de escritorio, usando la voz del navegador:', error);
     }
-  } catch (error) {
-    console.error('Error en TTS desktop, usando Speech Synthesis:', error);
   }
 
-  speakWithBrowser(text, voice);
+  await speakWithBrowser(text, voice);
+};
+
+const processQueue = async () => {
+  if (isProcessing) return;
+  isProcessing = true;
+  emitState();
+
+  while (queue.length > 0) {
+    const item = queue.shift();
+    emitState();
+
+    try {
+      await speakOne(item);
+    } catch (error) {
+      console.error('Error al leer el mensaje:', error);
+    }
+  }
+
+  isProcessing = false;
+  emitState();
 };
 
 /**
- * Cancela cualquier reproducción de TTS en curso
+ * Añade un texto a la cola de lectura.
+ * @param {string} text - Texto a reproducir
+ * @param {object} voice - Voz seleccionada (normalizada por useTTS)
+ */
+export const speakText = (text, voice) => {
+  if (!isBrowser() || !text) return;
+
+  if (queue.length >= MAX_QUEUE_LENGTH) {
+    queue.shift();
+  }
+
+  queue.push({ text, voice });
+  emitState();
+  processQueue();
+};
+
+/**
+ * Salta el mensaje que se está leyendo y continúa con la cola.
+ */
+export const skipSpeech = () => {
+  if (finishCurrent) {
+    finishCurrent();
+  }
+};
+
+/**
+ * Detiene la lectura actual y vacía la cola.
  */
 export const cancelSpeech = () => {
-  if (typeof window !== 'undefined') {
-    stopDesktopAudio();
+  queue.length = 0;
+  skipSpeech();
+  if (hasSpeechSynthesis()) {
     window.speechSynthesis.cancel();
   }
+  emitState();
 };
 
-/**
- * Pausa la reproducción de TTS
- */
-export const pauseSpeech = () => {
-  if (typeof window !== 'undefined') {
-    if (currentAudio && !currentAudio.paused) {
-      currentAudio.pause();
-      return;
-    }
-
-    window.speechSynthesis.pause();
-  }
-};
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Resume la reproducción de TTS
- */
-export const resumeSpeech = () => {
-  if (typeof window !== 'undefined') {
-    if (currentAudio && currentAudio.paused) {
-      currentAudio.play().catch(() => {});
-      return;
-    }
-
-    window.speechSynthesis.resume();
-  }
-};
-
-/**
- * Filtra y reemplaza palabras baneadas en el texto
+ * Filtra y reemplaza palabras baneadas en el texto (sin distinguir mayúsculas).
+ * Funciona con acentos y ñ, y admite palabras con símbolos (por ejemplo "c++").
  * @param {string} text - Texto a filtrar
  * @param {string[]} bannedWords - Lista de palabras baneadas
- * @param {string} replacementWord - Palabra de reemplazo (por defecto "*****")
+ * @param {string} replacementWord - Palabra de reemplazo
  * @param {boolean} filterEnabled - Si el filtro está habilitado
  * @returns {string} - Texto filtrado
  */
-export const filterBannedWords = (text, bannedWords = [], replacementWord = "*****", filterEnabled = false) => {
+export const filterBannedWords = (text, bannedWords = [], replacementWord = '*****', filterEnabled = false) => {
   if (!filterEnabled || !text || bannedWords.length === 0) {
     return text;
   }
 
-  let filteredText = text;
-  
-  // Reemplazar cada palabra baneada (case-insensitive)
-  bannedWords.forEach(bannedWord => {
-    const regex = new RegExp(`\\b${bannedWord}\\b`, 'gi');
-    filteredText = filteredText.replace(regex, replacementWord);
-  });
+  return bannedWords.reduce((filteredText, bannedWord) => {
+    const word = bannedWord.trim();
+    if (!word) return filteredText;
 
-  return filteredText;
+    // \b no reconoce letras acentuadas; se usan límites Unicode.
+    const regex = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(word)}(?![\\p{L}\\p{N}_])`, 'giu');
+    return filteredText.replace(regex, () => replacementWord);
+  }, text);
 };

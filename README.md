@@ -3,6 +3,8 @@ Funciona mejor en el navegador Edge o Chrome, puede que en otros navegadores no 
 
 En la app de escritorio con Electron, el TTS usa un backend local del propio proyecto basado en Edge TTS para mostrar más voces e idiomas.
 
+El token que exige el servicio de Edge TTS se genera en `electron/edge-drm.cjs`, portado de [edge-tts](https://github.com/rany2/edge-tts) (LGPLv3). Si Microsoft cambia el protocolo y la síntesis empieza a fallar con error 403, ese archivo y `electron/edge-tts-client.cjs` son los que hay que actualizar.
+
 ## Desktop
 
 La app también puede ejecutarse como escritorio con Electron.

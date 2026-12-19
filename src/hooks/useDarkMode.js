@@ -1,26 +1,22 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useLocalStorage } from './useLocalStorage';
 
 /**
- * Hook para manejar el modo oscuro
+ * Hook para manejar el modo oscuro.
+ * La clase inicial la aplica un script en layout.js antes de pintar, para evitar parpadeos.
  * @returns {[boolean, Function]} - [isDarkMode, toggleDarkMode]
  */
 export const useDarkMode = () => {
-  const [isDarkMode, setIsDarkMode] = useLocalStorage('darkMode', false);
+  const [isDarkMode, setIsDarkMode, isLoaded] = useLocalStorage('darkMode', true);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (!isLoaded) return;
+    document.documentElement.classList.toggle('dark', Boolean(isDarkMode));
+  }, [isDarkMode, isLoaded]);
 
-    if (isDarkMode) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  }, [isDarkMode]);
-
-  const toggleDarkMode = () => {
-    setIsDarkMode(!isDarkMode);
-  };
+  const toggleDarkMode = useCallback(() => {
+    setIsDarkMode((previous) => !previous);
+  }, [setIsDarkMode]);
 
   return [isDarkMode, toggleDarkMode];
 };

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, dialog, shell } = require("electron");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -38,7 +38,7 @@ function getMimeType(filePath) {
   }
 }
 
-function startStaticServer() {
+function startStaticServer(port = STATIC_PORT) {
   const outDirectory = path.join(app.getAppPath(), "out");
 
   return new Promise((resolve, reject) => {
@@ -51,7 +51,7 @@ function startStaticServer() {
 
         let filePath = candidatePath;
 
-        if (!filePath.startsWith(outDirectory)) {
+        if (filePath !== outDirectory && !filePath.startsWith(outDirectory + path.sep)) {
           response.writeHead(403);
           response.end("Forbidden");
           return;
@@ -91,13 +91,36 @@ function startStaticServer() {
     });
 
     server.once("error", reject);
-    server.listen(STATIC_PORT, STATIC_HOST, () => {
+    server.listen(port, STATIC_HOST, () => {
       resolve({
         server,
-        url: `http://${STATIC_HOST}:${STATIC_PORT}`,
+        url: `http://${STATIC_HOST}:${server.address().port}`,
       });
     });
   });
+}
+
+async function startStaticServerWithFallback() {
+  try {
+    // El puerto fijo mantiene el mismo origen, y con él la configuración guardada en localStorage.
+    return await startStaticServer(STATIC_PORT);
+  } catch (error) {
+    if (error.code !== "EADDRINUSE") {
+      throw error;
+    }
+
+    console.warn(`El puerto ${STATIC_PORT} está ocupado; usando un puerto libre.`);
+    return startStaticServer(0);
+  }
+}
+
+function isSafeExternalUrl(url) {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 
 function createWindow() {
@@ -124,28 +147,64 @@ function createWindow() {
   mainWindow.loadURL(startUrl);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isSafeExternalUrl(url)) {
+      shell.openExternal(url);
+    }
     return { action: "deny" };
   });
-}
 
-app.whenReady().then(async () => {
-  ttsBackendInstance = await startTtsBackend(Number(process.env.ELECTRON_TTS_PORT || 0));
-  process.env.ELECTRON_TTS_API_URL = ttsBackendInstance.url;
-
-  if (!process.env.ELECTRON_START_URL) {
-    staticServerInstance = await startStaticServer();
-    process.env.ELECTRON_START_URL = staticServerInstance.url;
-  }
-
-  createWindow();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+  // Los enlaces que intenten navegar fuera de la app se abren en el navegador.
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith(startUrl)) {
+      event.preventDefault();
+      if (isSafeExternalUrl(url)) {
+        shell.openExternal(url);
+      }
     }
   });
-});
+
+  return mainWindow;
+}
+
+// Una segunda instancia chocaría con los puertos y leería dos veces el mismo chat.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const [existingWindow] = BrowserWindow.getAllWindows();
+    if (existingWindow) {
+      if (existingWindow.isMinimized()) existingWindow.restore();
+      existingWindow.focus();
+    }
+  });
+
+  app.whenReady()
+    .then(async () => {
+      ttsBackendInstance = await startTtsBackend(Number(process.env.ELECTRON_TTS_PORT || 0));
+      process.env.ELECTRON_TTS_API_URL = ttsBackendInstance.url;
+
+      if (!process.env.ELECTRON_START_URL) {
+        staticServerInstance = await startStaticServerWithFallback();
+        process.env.ELECTRON_START_URL = staticServerInstance.url;
+      }
+
+      createWindow();
+
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createWindow();
+        }
+      });
+    })
+    .catch((error) => {
+      console.error(error);
+      dialog.showErrorBox(
+        "TTS Twitch Bot",
+        `No se pudo iniciar la aplicación:\n${error instanceof Error ? error.message : String(error)}`
+      );
+      app.quit();
+    });
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
