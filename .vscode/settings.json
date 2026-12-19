@@ -1,0 +1,16 @@
+{
+  // VS Code es una app de Electron: si vigila release/, abre app.asar como carpeta y lo bloquea,
+  // y electron-builder falla con EBUSY al regenerar el instalador.
+  "files.watcherExclude": {
+    "**/release/**": true,
+    "**/out/**": true,
+    "**/.next/**": true
+  },
+  "search.exclude": {
+    "**/release": true,
+    "**/out": true
+  },
+  "files.exclude": {
+    "**/release": true
+  }
+}
