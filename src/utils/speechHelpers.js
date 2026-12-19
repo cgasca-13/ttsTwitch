@@ -234,6 +234,33 @@ export const cancelSpeech = () => {
   emitState();
 };
 
+/**
+ * Recorta un texto a un máximo de caracteres, sin partir palabras cuando es posible.
+ * @param {string} text - Texto a recortar
+ * @param {number} maxChars - Máximo de caracteres (0 o menos = sin límite)
+ * @returns {{text: string, truncated: boolean}}
+ */
+export const truncateText = (text, maxChars) => {
+  const characters = Array.from(text); // cuenta emojis y acentos como un solo carácter
+
+  if (!maxChars || maxChars <= 0 || characters.length <= maxChars) {
+    return { text, truncated: false };
+  }
+
+  let cut = characters.slice(0, maxChars).join('');
+  const nextCharacter = characters[maxChars];
+
+  // Si el corte cae a mitad de palabra, retrocede al último espacio (si no se pierde demasiado).
+  if (nextCharacter && !/\s/.test(nextCharacter)) {
+    const lastSpace = cut.search(/\s\S*$/);
+    if (lastSpace > maxChars * 0.6) {
+      cut = cut.slice(0, lastSpace);
+    }
+  }
+
+  return { text: cut.trimEnd(), truncated: true };
+};
+
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
