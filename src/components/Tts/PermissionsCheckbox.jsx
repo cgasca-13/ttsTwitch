@@ -1,7 +1,7 @@
 import { Card } from "./Card";
 
 const PERMISSIONS_LIST = [
-  { key: "allowBroadcaster", label: "Streamer" },
+  // { key: "allowBroadcaster", label: "Streamer" },
   { key: "allowMod", label: "Moderadores" },
   { key: "allowVip", label: "VIP" },
   { key: "allowSub", label: "Suscriptores" },
