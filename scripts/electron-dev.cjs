@@ -1,9 +1,8 @@
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const http = require("http");
 const net = require("net");
 
 const host = process.env.ELECTRON_HOST || "127.0.0.1";
-const STATIC_PORT = Number(process.env.ELECTRON_STATIC_PORT || 3067);
 const preferredPort = Number(process.env.ELECTRON_PORT || 3000);
 
 let serverProcess;
@@ -59,6 +58,19 @@ function findFreePort(startPort, attempts = 20) {
   });
 }
 
+// Con shell: true, kill() solo termina la shell; en Windows hay que cerrar todo el árbol de procesos.
+function killProcessTree(child) {
+  if (!child || child.exitCode !== null || child.killed) {
+    return;
+  }
+
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    child.kill("SIGTERM");
+  }
+}
+
 function shutdown(exitCode = 0) {
   if (shuttingDown) {
     return;
@@ -66,13 +78,8 @@ function shutdown(exitCode = 0) {
 
   shuttingDown = true;
 
-  if (electronProcess && !electronProcess.killed) {
-    electronProcess.kill();
-  }
-
-  if (serverProcess && !serverProcess.killed) {
-    serverProcess.kill();
-  }
+  killProcessTree(electronProcess);
+  killProcessTree(serverProcess);
 
   process.exit(exitCode);
 }

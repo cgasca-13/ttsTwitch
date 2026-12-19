@@ -41,7 +41,8 @@
     "react-dom": "^19.2.8",
     "terser": "^5.49.0",
     "tmi.js": "^1.8.5",
-    "uuid": "^14.0.1"
+    "uuid": "^14.0.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "electron": "^43.2.0",

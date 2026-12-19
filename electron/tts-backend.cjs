@@ -1,21 +1,54 @@
 const http = require("http");
 const { URL } = require("url");
-const { EdgeTTS, listVoicesUniversal } = require("edge-tts-universal");
+const { listVoicesUniversal } = require("edge-tts-universal");
+const { synthesize } = require("./edge-tts-client.cjs");
 
 const HOST = "127.0.0.1";
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_TEXT_LENGTH = 1000;
+const VOICES_CACHE_MS = 24 * 60 * 60 * 1000;
+
+const RATE_PATTERN = /^[+-]\d{1,3}%$/;
+const PITCH_PATTERN = /^[+-]\d{1,3}Hz$/;
+const VOICE_PATTERN = /^[A-Za-z0-9-]+$/;
 
 let cachedVoices = null;
 let cachedVoicesAt = 0;
+let pendingVoices = null;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
 
 function getJsonBody(request) {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks = [];
+    let size = 0;
 
     request.on("data", (chunk) => {
-      body += chunk;
+      size += chunk.length;
+
+      if (size > MAX_BODY_BYTES) {
+        reject(new HttpError(413, "El cuerpo de la petición es demasiado grande"));
+        request.destroy();
+        return;
+      }
+
+      chunks.push(chunk);
     });
 
     request.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf-8");
+
       if (!body) {
         resolve({});
         return;
@@ -23,8 +56,8 @@ function getJsonBody(request) {
 
       try {
         resolve(JSON.parse(body));
-      } catch (error) {
-        reject(error);
+      } catch {
+        reject(new HttpError(400, "JSON inválido"));
       }
     });
 
@@ -33,20 +66,16 @@ function getJsonBody(request) {
 }
 
 function sendJson(response, statusCode, payload) {
+  if (response.headersSent) {
+    response.end();
+    return;
+  }
+
   response.writeHead(statusCode, {
+    ...CORS_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
   });
-
   response.end(JSON.stringify(payload));
-}
-
-function setCorsHeaders(response) {
-  response.setHeader("Access-Control-Allow-Origin", "*");
-  response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  response.setHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
 function normalizeVoice(voice) {
@@ -68,83 +97,90 @@ function normalizeVoice(voice) {
 }
 
 async function getVoices() {
-  const now = Date.now();
-  if (cachedVoices && now - cachedVoicesAt < 24 * 60 * 60 * 1000) {
+  if (cachedVoices && Date.now() - cachedVoicesAt < VOICES_CACHE_MS) {
     return cachedVoices;
   }
 
-  const voices = await listVoicesUniversal();
-  cachedVoices = voices.map(normalizeVoice);
-  cachedVoicesAt = now;
-  return cachedVoices;
+  // Evita lanzar varias descargas a la vez si llegan peticiones simultáneas.
+  if (!pendingVoices) {
+    pendingVoices = listVoicesUniversal()
+      .then((voices) => {
+        cachedVoices = voices.map(normalizeVoice).sort((a, b) => a.locale.localeCompare(b.locale));
+        cachedVoicesAt = Date.now();
+        return cachedVoices;
+      })
+      .finally(() => {
+        pendingVoices = null;
+      });
+  }
+
+  return pendingVoices;
 }
 
-async function createAudioBuffer(text, voice, rate, pitch, volume) {
-  const synthesis = new EdgeTTS(text, voice, {
-    rate,
-    pitch,
-    volume,
+function pickProsody(value, pattern, fallback) {
+  return typeof value === "string" && pattern.test(value) ? value : fallback;
+}
+
+async function handleSpeak(request, response) {
+  const body = await getJsonBody(request);
+  const text = String(body.text || "").trim().slice(0, MAX_TEXT_LENGTH);
+
+  if (!text) {
+    throw new HttpError(400, "El texto es obligatorio");
+  }
+
+  const voice = typeof body.voice === "string" && VOICE_PATTERN.test(body.voice) ? body.voice : undefined;
+
+  const audioBuffer = await synthesize(text, voice, {
+    rate: pickProsody(body.rate, RATE_PATTERN, "+0%"),
+    pitch: pickProsody(body.pitch, PITCH_PATTERN, "+0Hz"),
+    volume: pickProsody(body.volume, RATE_PATTERN, "+0%"),
   });
-  const result = await synthesis.synthesize();
-  return Buffer.from(await result.audio.arrayBuffer());
+
+  response.writeHead(200, {
+    ...CORS_HEADERS,
+    "Content-Type": "audio/mpeg",
+    "Content-Length": audioBuffer.length,
+    "Cache-Control": "no-store",
+  });
+  response.end(audioBuffer);
 }
 
 function startTtsBackend(port = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer(async (request, response) => {
       try {
-        setCorsHeaders(response);
-
         if (request.method === "OPTIONS") {
-          response.writeHead(204);
+          response.writeHead(204, CORS_HEADERS);
           response.end();
           return;
         }
 
-        const requestUrl = new URL(request.url || "/", `http://${HOST}`);
+        const { pathname } = new URL(request.url || "/", `http://${HOST}`);
 
-        if (request.method === "GET" && requestUrl.pathname === "/health") {
+        if (request.method === "GET" && pathname === "/health") {
           sendJson(response, 200, { ok: true });
           return;
         }
 
-        if (request.method === "GET" && requestUrl.pathname === "/voices") {
-          const voices = await getVoices();
-          sendJson(response, 200, { voices });
+        if (request.method === "GET" && pathname === "/voices") {
+          sendJson(response, 200, { voices: await getVoices() });
           return;
         }
 
-        if (request.method === "POST" && requestUrl.pathname === "/speak") {
-          const body = await getJsonBody(request);
-          const text = String(body.text || "").trim();
-
-          if (!text) {
-            sendJson(response, 400, { error: "text is required" });
-            return;
-          }
-
-          const audioBuffer = await createAudioBuffer(
-            text,
-            body.voice || undefined,
-            body.rate || "+0%",
-            body.pitch || "+0Hz",
-            body.volume || "+0%"
-          );
-
-          response.writeHead(200, {
-            "Content-Type": "audio/mpeg",
-            "Content-Length": audioBuffer.length,
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
-          });
-          response.end(audioBuffer);
+        if (request.method === "POST" && pathname === "/speak") {
+          await handleSpeak(request, response);
           return;
         }
 
-        sendJson(response, 404, { error: "Not found" });
+        throw new HttpError(404, "No encontrado");
       } catch (error) {
-        sendJson(response, 500, {
-          error: error instanceof Error ? error.message : "Internal server error",
+        const statusCode = error instanceof HttpError ? error.statusCode : 502;
+        if (statusCode >= 500) {
+          console.error("[tts-backend]", error);
+        }
+        sendJson(response, statusCode, {
+          error: error instanceof Error ? error.message : "Error interno",
         });
       }
     });
@@ -154,7 +190,7 @@ function startTtsBackend(port = 0) {
       const address = server.address();
 
       if (!address || typeof address === "string") {
-        reject(new Error("Unable to determine TTS backend port"));
+        reject(new Error("No se pudo determinar el puerto del backend TTS"));
         return;
       }
 

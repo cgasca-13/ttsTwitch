@@ -1,71 +1,65 @@
-import { useState, useEffect, useCallback } from 'react';
-import { speakText, filterBannedWords } from '../utils/speechHelpers';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  speakText,
+  filterBannedWords,
+  cancelSpeech,
+  skipSpeech,
+  subscribeSpeechState,
+} from '../utils/speechHelpers';
 
-const getVoiceKey = (voice) => voice?.shortName || voice?.id || voice?.name || '';
+const SELECTED_VOICE_KEY = 'selectedVoiceKey';
+
+export const getVoiceKey = (voice) => (voice ? `${voice.provider}:${voice.shortName || voice.name}` : '');
 
 const normalizeBrowserVoice = (voice) => ({
   name: voice.name,
-  lang: voice.lang,
+  lang: voice.lang || '',
+  gender: '',
   localService: voice.localService,
-  default: voice.default,
   voiceURI: voice.voiceURI,
   shortName: voice.name,
+  provider: 'browser',
 });
 
 const normalizeBackendVoice = (voice) => ({
-  name: voice.name,
+  name: voice.name || voice.shortName,
   lang: voice.lang || voice.locale || '',
+  gender: voice.gender || '',
   localService: false,
-  default: false,
   voiceURI: voice.shortName || voice.id || voice.name,
   shortName: voice.shortName || voice.id || voice.name,
-  id: voice.id || voice.shortName || voice.name,
-  provider: voice.provider || 'edge',
+  provider: 'edge',
 });
 
-const selectDefaultVoice = (availableVoices) => {
-  const spanishVoice = availableVoices.find((voice) => {
-    const voiceName = (voice.name || '').toLowerCase();
-    const voiceLang = (voice.lang || '').toLowerCase();
-
-    return voiceLang.startsWith('es') || voiceName.includes('spanish') || voiceName.includes('español');
-  });
-
-  if (spanishVoice) {
-    return spanishVoice;
-  }
-
-  const femaleVoice = availableVoices.find((voice) => {
-    const voiceName = (voice.name || '').toLowerCase();
-
-    return voiceName.includes('female') || voiceName.includes('mujer');
-  });
-
-  return femaleVoice || availableVoices[0] || null;
-};
+const selectDefaultVoice = (availableVoices) => (
+  availableVoices.find((voice) => voice.lang.toLowerCase().startsWith('es-mx'))
+  || availableVoices.find((voice) => voice.lang.toLowerCase().startsWith('es'))
+  || availableVoices[0]
+  || null
+);
 
 const findSavedVoice = (availableVoices) => {
-  if (typeof window === 'undefined') {
-    return null;
+  const savedKey = window.localStorage.getItem(SELECTED_VOICE_KEY);
+  // Compatibilidad con la versión anterior, que guardaba nombre e idioma por separado.
+  const legacyName = window.localStorage.getItem('selectedVoiceName');
+  const legacyLang = window.localStorage.getItem('selectedVoiceLang');
+
+  return availableVoices.find((voice) => getVoiceKey(voice) === savedKey)
+    || availableVoices.find((voice) => (
+      (voice.shortName === savedKey || voice.name === legacyName) && (!legacyLang || voice.lang === legacyLang)
+    ))
+    || null;
+};
+
+const loadBackendVoices = async (baseUrl) => {
+  const response = await fetch(`${baseUrl}/voices`);
+
+  if (!response.ok) {
+    throw new Error(`El backend respondió ${response.status}`);
   }
 
-  const savedVoiceKey = localStorage.getItem('selectedVoiceKey');
-  const savedVoiceName = localStorage.getItem('selectedVoiceName');
-  const savedVoiceLang = localStorage.getItem('selectedVoiceLang');
-
-  return availableVoices.find((voice) => {
-    const voiceKey = getVoiceKey(voice);
-
-    if (savedVoiceKey && voiceKey === savedVoiceKey) {
-      return true;
-    }
-
-    if (savedVoiceName && voice.name === savedVoiceName) {
-      return !savedVoiceLang || voice.lang === savedVoiceLang;
-    }
-
-    return false;
-  }) || null;
+  const payload = await response.json();
+  return Array.isArray(payload.voices) ? payload.voices.map(normalizeBackendVoice) : [];
 };
 
 /**
@@ -73,107 +67,103 @@ const findSavedVoice = (availableVoices) => {
  * @param {boolean} filterEnabled - Si el filtro de palabras baneadas está habilitado
  * @param {string[]} bannedWords - Lista de palabras baneadas
  * @param {string} replacementWord - Palabra de reemplazo
- * @returns {object} - Objeto con voces, voz seleccionada y funciones
  */
 export const useTTS = (filterEnabled = false, bannedWords = [], replacementWord = '*****') => {
   const [voices, setVoices] = useState([]);
-  const [selectedVoice, setSelectedVoice] = useState(null);
+  const [selectedVoice, setSelectedVoiceState] = useState(null);
+  const [voiceSource, setVoiceSource] = useState('loading');
+  const [speechState, setSpeechState] = useState({ speaking: false, queued: 0 });
+  const userPickedVoice = useRef(false);
 
-  const getVoices = useCallback(async () => {
-    if (typeof window === 'undefined') return;
-
-    const desktopBackendUrl = window.ttsTwitchDesktop?.ttsApiBaseUrl;
-
-    if (desktopBackendUrl) {
-      try {
-        const response = await fetch(`${desktopBackendUrl}/voices`);
-
-        if (!response.ok) {
-          throw new Error(`Backend voices request failed: ${response.status}`);
-        }
-
-        const payload = await response.json();
-        const availableVoices = Array.isArray(payload.voices)
-          ? payload.voices.map(normalizeBackendVoice)
-          : [];
-
-        setVoices(availableVoices);
-
-        const savedVoice = findSavedVoice(availableVoices);
-        const defaultVoice = savedVoice || selectDefaultVoice(availableVoices);
-
-        setSelectedVoice(defaultVoice);
-
-        if (defaultVoice) {
-          localStorage.setItem('selectedVoiceKey', getVoiceKey(defaultVoice));
-          localStorage.setItem('selectedVoiceName', defaultVoice.name);
-          localStorage.setItem('selectedVoiceLang', defaultVoice.lang);
-        }
-
-        return;
-      } catch (error) {
-        console.error('No se pudieron cargar las voces del backend:', error);
-      }
-    }
-
-    const availableVoices = window.speechSynthesis.getVoices().map(normalizeBrowserVoice);
+  const applyVoices = useCallback((availableVoices) => {
     setVoices(availableVoices);
-
-    const savedVoice = findSavedVoice(availableVoices);
-    const defaultVoice = savedVoice || selectDefaultVoice(availableVoices);
-
-    setSelectedVoice(defaultVoice);
-
-    if (defaultVoice) {
-      localStorage.setItem('selectedVoiceKey', getVoiceKey(defaultVoice));
-      localStorage.setItem('selectedVoiceName', defaultVoice.name);
-      localStorage.setItem('selectedVoiceLang', defaultVoice.lang);
-    }
-  }, []);
-
-  const saveSelectedVoice = useCallback((voice) => {
-    if (voice && typeof window !== 'undefined') {
-      localStorage.setItem('selectedVoiceKey', getVoiceKey(voice));
-      localStorage.setItem('selectedVoiceName', voice.name);
-      localStorage.setItem('selectedVoiceLang', voice.lang);
-      setSelectedVoice(voice);
-    }
+    setSelectedVoiceState((current) => {
+      // No se reemplaza una voz que el usuario eligió en esta sesión si sigue disponible.
+      if (userPickedVoice.current && current
+        && availableVoices.some((voice) => getVoiceKey(voice) === getVoiceKey(current))) {
+        return current;
+      }
+      return findSavedVoice(availableVoices) || selectDefaultVoice(availableVoices);
+    });
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    const backendUrl = window.ttsTwitchDesktop?.ttsApiBaseUrl;
+    const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
 
-    const desktopBackendUrl = window.ttsTwitchDesktop?.ttsApiBaseUrl;
-
-    if (!desktopBackendUrl && window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = getVoices;
-    }
-
-    getVoices();
-
-    if (desktopBackendUrl) {
-      return undefined;
-    }
-
-    const interval = setInterval(() => {
-      const currentVoices = window.speechSynthesis.getVoices();
-      if (currentVoices.length > voices.length) {
-        getVoices();
+    const loadBrowserVoices = () => {
+      if (cancelled || !synth) return;
+      const browserVoices = synth.getVoices().map(normalizeBrowserVoice);
+      if (browserVoices.length > 0) {
+        applyVoices(browserVoices);
+        setVoiceSource('browser');
       }
-    }, 2000);
+    };
 
-    return () => clearInterval(interval);
-  }, [getVoices, voices.length]);
+    const startBrowserVoices = () => {
+      if (!synth) {
+        setVoiceSource('unavailable');
+        return () => {};
+      }
+      loadBrowserVoices();
+      // Chrome/Edge cargan las voces de forma asíncrona.
+      synth.addEventListener('voiceschanged', loadBrowserVoices);
+      return () => synth.removeEventListener('voiceschanged', loadBrowserVoices);
+    };
+
+    let cleanup = () => {};
+
+    if (backendUrl) {
+      loadBackendVoices(backendUrl)
+        .then((backendVoices) => {
+          if (cancelled) return;
+          if (backendVoices.length === 0) throw new Error('El backend no devolvió voces');
+          applyVoices(backendVoices);
+          setVoiceSource('edge');
+        })
+        .catch((error) => {
+          console.error('No se pudieron cargar las voces del backend:', error);
+          if (!cancelled) cleanup = startBrowserVoices();
+        });
+    } else {
+      cleanup = startBrowserVoices();
+    }
+
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, [applyVoices]);
+
+  useEffect(() => subscribeSpeechState(setSpeechState), []);
+
+  const setSelectedVoice = useCallback((voice) => {
+    if (!voice) return;
+    userPickedVoice.current = true;
+    window.localStorage.setItem(SELECTED_VOICE_KEY, getVoiceKey(voice));
+    setSelectedVoiceState(voice);
+  }, []);
+
+  const filterText = useCallback(
+    (text) => filterBannedWords(text, bannedWords, replacementWord, filterEnabled),
+    [bannedWords, replacementWord, filterEnabled]
+  );
 
   const speak = useCallback((text) => {
-    const filteredText = filterBannedWords(text, bannedWords, replacementWord, filterEnabled);
+    const filteredText = filterText(text);
     speakText(filteredText, selectedVoice);
-  }, [selectedVoice, bannedWords, replacementWord, filterEnabled]);
+    return filteredText;
+  }, [filterText, selectedVoice]);
 
   return {
     voices,
+    voiceSource,
     selectedVoice,
-    setSelectedVoice: saveSelectedVoice,
-    speak
+    setSelectedVoice,
+    speak,
+    skip: skipSpeech,
+    stop: cancelSpeech,
+    speechState,
   };
 };
