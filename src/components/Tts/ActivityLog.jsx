@@ -53,9 +53,14 @@ export const ActivityLog = ({ entries, onClear }) => (
                     Filtrado
                   </span>
                 )}
+                {entry.truncated && (
+                  <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                    Recortado
+                  </span>
+                )}
                 <span className="ml-auto text-slate-400 dark:text-slate-500">{formatTime(entry.time)}</span>
               </div>
-              <p className="mt-0.5 break-words text-sm text-slate-600 dark:text-slate-300">{entry.text}</p>
+              <p className="mt-0.5 break-words text-sm text-slate-600 dark:text-slate-300">{entry.text}{entry.truncated && "…"}</p>
             </li>
           );
         })}

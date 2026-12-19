@@ -10,6 +10,7 @@ import { PermissionsCheckbox } from "./PermissionsCheckbox";
 import { BannedWords } from "./BannedWords";
 import { ChannelInput } from "./ChannelInput";
 import { ActivityLog } from "./ActivityLog";
+import { MessageLimit, DEFAULT_CHAR_LIMIT } from "./MessageLimit";
 import { DEFAULT_PERMISSIONS } from "../../constants/twitch";
 
 const MAX_LOG_ENTRIES = 30;
@@ -22,6 +23,9 @@ const Tts = () => {
   const [filterEnabled, setFilterEnabled] = useLocalStorage("filterEnabled", false);
   const [bannedWords, setBannedWords] = useLocalStorage("bannedWords", []);
   const [replacementWord, setReplacementWord] = useLocalStorage("replacementWord", "*****");
+
+  const [limitEnabled, setLimitEnabled] = useLocalStorage("charLimitEnabled", true);
+  const [charLimit, setCharLimit] = useLocalStorage("charLimit", DEFAULT_CHAR_LIMIT);
 
   const [log, setLog] = useState([]);
 
@@ -40,21 +44,26 @@ const Tts = () => {
     setPermissions((previous) => ({ ...DEFAULT_PERMISSIONS, ...previous, [key]: value }));
   }, [setPermissions]);
 
+  const maxChars = limitEnabled ? charLimit : 0;
+
+  const speakWithLimit = useCallback((text) => speak(text, { maxChars }), [speak, maxChars]);
+
   const handleTTSMessage = useCallback(({ user, role, text }) => {
-    const spokenText = speak(text);
+    const result = speakWithLimit(text);
 
     setLog((previous) => [
       {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         user,
         role,
-        text: spokenText,
-        filtered: spokenText !== text,
+        text: result.text,
+        filtered: result.filtered,
+        truncated: result.truncated,
         time: new Date(),
       },
       ...previous,
     ].slice(0, MAX_LOG_ENTRIES));
-  }, [speak]);
+  }, [speakWithLimit]);
 
   const { status } = useTwitchChat(channel, handleTTSMessage, permissions);
 
@@ -91,7 +100,7 @@ const Tts = () => {
               voiceSource={voiceSource}
               selectedVoice={selectedVoice}
               onVoiceSelect={setSelectedVoice}
-              onTest={speak}
+              onTest={speakWithLimit}
               onSkip={skip}
               onStop={stop}
               speechState={speechState}
@@ -105,6 +114,13 @@ const Tts = () => {
 
           <div className="flex flex-col gap-6 lg:col-span-2">
             <ActivityLog entries={log} onClear={() => setLog([])} />
+
+            <MessageLimit
+              enabled={limitEnabled}
+              onToggle={setLimitEnabled}
+              limit={charLimit}
+              onLimitChange={setCharLimit}
+            />
 
             <BannedWords
               filterEnabled={filterEnabled}

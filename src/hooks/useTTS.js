@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   speakText,
   filterBannedWords,
+  truncateText,
   cancelSpeech,
   skipSpeech,
   subscribeSpeechState,
@@ -150,10 +151,17 @@ export const useTTS = (filterEnabled = false, bannedWords = [], replacementWord 
     [bannedWords, replacementWord, filterEnabled]
   );
 
-  const speak = useCallback((text) => {
+  /**
+   * Filtra, recorta y pone en cola un texto.
+   * El filtro va antes del recorte para que un corte no deje pasar media palabra baneada.
+   * @param {string} text
+   * @param {{maxChars?: number}} options - maxChars 0 = sin límite
+   */
+  const speak = useCallback((text, { maxChars = 0 } = {}) => {
     const filteredText = filterText(text);
-    speakText(filteredText, selectedVoice);
-    return filteredText;
+    const { text: finalText, truncated } = truncateText(filteredText, maxChars);
+    speakText(finalText, selectedVoice);
+    return { text: finalText, filtered: filteredText !== text, truncated };
   }, [filterText, selectedVoice]);
 
   return {
